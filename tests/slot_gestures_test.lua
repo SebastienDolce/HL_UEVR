@@ -24,25 +24,27 @@ check("diagonal", {{0,10},{5,5},{10,0}}, nil)
 check("zigzag", {{0,10},{0,0},{10,0},{0,0},{-10,0}}, nil)
 check("timeout", {{0,10},{0,0},{10,0}}, nil, 1.6)
 assert(g.travel(points({{0,0},{3,4}})) == 5)
-local function circle(height, plane, direction, fraction)
-    local p = {}
-    for i=0,24 do
-        local a = direction*2*math.pi*(fraction or 1)*i/24
-        local u,v = 12*math.cos(a),10*math.sin(a)
-        if plane == "horizontal" then
-            p[#p+1] = {x=u,y=height,depth=30+v}
-        else
-            p[#p+1] = {x=u,y=height+v,depth=30}
-        end
+local function rainbow(width, rise, reverse, y0, tilt)
+    local p={}
+    for i=0,20 do
+        local u=i/20
+        p[#p+1]={x=(reverse and -1 or 1)*width*u,y=y0+rise*math.sin(math.pi*u)+(tilt or 0)*u,depth=30}
     end
     return p
 end
-assert(g.recognizeRevelio(circle(15,"horizontal",1),1), "overhead clockwise circle")
-assert(g.recognizeRevelio(circle(15,"horizontal",-1),1), "overhead counterclockwise circle")
-assert(g.recognizeRevelio(circle(15,"vertical",1),1), "vertical circle")
-assert(not g.recognizeRevelio(circle(-30,"horizontal",1),1), "chest height rejected")
-assert(not g.recognizeRevelio(circle(15,"horizontal",1,0.5),1), "half circle rejected")
-assert(not g.recognizeRevelio(circle(15,"horizontal",1),2.6), "timeout rejected")
-assert(not g.recognizeRevelio(points({{0,30},{0,20},{10,20}}),0.5), "L rejected")
+assert(g.recognizeRevelio(rainbow(40,18,false,-20),1), "left to right rainbow")
+assert(g.recognizeRevelio(rainbow(40,18,true,10),1), "right to left rainbow")
+assert(g.recognizeRevelio(rainbow(50,12,false,-40,4),1), "shallow tilted rainbow below head")
+assert(g.recognizeRevelio(points({{0,0},{6,7},{12,11},{18,8},{24,0}}),0.7), "sparse arch")
+assert(not g.recognizeRevelio(rainbow(40,-18,false,0),1), "inverted arc rejected")
+assert(not g.recognizeRevelio(rainbow(12,10,false,0),1), "tiny rainbow rejected")
+assert(not g.recognizeRevelio(rainbow(40,18,false,0),2.6), "timeout rejected")
+assert(not g.recognizeRevelio(points({{0,0},{10,0},{20,0},{30,0},{40,0}}),0.7), "straight rejected")
+assert(not g.recognizeRevelio(points({{0,10},{0,5},{0,0},{10,0},{20,0}}),0.5), "L rejected")
+assert(not g.recognizeRevelio(points({{40,0},{30,0},{20,0},{20,10},{20,20}}),0.5), "reverse L rejected")
+assert(not g.recognizeRevelio(points({{0,0},{10,12},{20,0},{30,12},{40,0}}),0.7), "double hump rejected")
+local loop={}
+for i=0,24 do local a=2*math.pi*i/24; loop[#loop+1]={x=20*math.cos(a),y=15*math.sin(a)} end
+assert(not g.recognizeRevelio(loop,1), "closed circle rejected")
 assert(g.travel3D({{x=0,y=0,depth=0},{x=0,y=0,depth=5}})==5, "depth movement is not a stationary tap")
 print("All slot gesture and Revelio tests passed")

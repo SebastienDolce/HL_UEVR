@@ -55,49 +55,48 @@ function M.recognize(points, duration)
     for button in pairs(bestByButton) do best, count = button, count+1 end
     return count == 1 and best or nil
 end
--- Head-height circle for Revelio, in either the horizontal or vertical plane.
-local function circleInPlane(points, axis)
-    local minX, maxX, minY, maxY = math.huge, -math.huge, math.huge, -math.huge
-    for _, p in ipairs(points) do
-        local y = p[axis]
-        if type(y) ~= "number" then return false end
-        minX, maxX = math.min(minX,p.x), math.max(maxX,p.x)
-        minY, maxY = math.min(minY,y), math.max(maxY,y)
-    end
-    local rx, ry = (maxX-minX)/2, (maxY-minY)/2
-    if math.min(rx,ry) < 6 or math.min(rx,ry)/math.max(rx,ry) < 0.45 then return false end
-    local cx, cy = (maxX+minX)/2, (maxY+minY)/2
-    local first, last = points[1], points[#points]
-    local ex, ey = (last.x-first.x)/rx, (last[axis]-first[axis])/ry
-    if ex*ex+ey*ey > 1 then return false end
-    local previous, winding, absolute, radialOK = nil, 0, 0, 0
-    for _, p in ipairs(points) do
-        local x, y = (p.x-cx)/rx, (p[axis]-cy)/ry
-        local r = math.sqrt(x*x+y*y)
-        if r >= 0.55 and r <= 1.45 then radialOK = radialOK+1 end
-        if r < 0.25 then return false end
-        local angle = math.atan(y,x)
-        if previous then
-            local delta = (angle-previous+math.pi)%(2*math.pi)-math.pi
-            if math.abs(delta) > math.pi/2 then return false end
-            winding, absolute = winding+delta, absolute+math.abs(delta)
-        end
-        previous = angle
-    end
-    return radialOK/#points >= 0.85
-        and math.abs(winding) >= math.rad(285) and math.abs(winding) <= math.rad(450)
-        and absolute > 0 and math.abs(winding)/absolute >= 0.85
-end
-
+-- A broad rainbow: move across the view, rise above both ends, then descend.
+-- No absolute head-height requirement, closure requirement or exact semicircle.
+-- The second return value is useful for headset diagnostics.
 function M.recognizeRevelio(points, duration)
-    if duration < 0.15 or duration > 2.5 or #points < 8 or #points > 256 then return false end
-    local high, height = 0, 0
-    for _, p in ipairs(points) do
-        height = height+p.y
-        if p.y >= -5 then high = high+1 end
+    if duration < 0.15 or duration > 2.5 then return false, "duration" end
+    if #points < 5 or #points > 256 then return false, "sample count" end
+    local first, last = points[1], points[#points]
+    local dx = last.x-first.x
+    local width = math.abs(dx)
+    if width < 18 then return false, "width" end
+    local direction = dx > 0 and 1 or -1
+    local rise, peakIndex, peakX = 0, 1, 0
+    local horizontalTravel = 0
+    local heights = {}
+    for i,p in ipairs(points) do
+        local u = (p.x-first.x)/dx
+        local height = p.y-(first.y+(last.y-first.y)*u)
+        heights[i] = height
+        if u < -0.15 or u > 1.15 then return false, "horizontal overshoot" end
+        if height > rise then rise, peakIndex, peakX = height, i, u end
+        if i > 1 then horizontalTravel = horizontalTravel+math.abs(p.x-points[i-1].x) end
     end
-    if high/#points < 0.7 or height/#points < 0 then return false end
-    return circleInPlane(points, "depth") or circleInPlane(points, "y")
+    if horizontalTravel > width*1.35 then return false, "horizontal reversal" end
+    if rise < 7 or rise/width < 0.20 or rise/width > 1.3 then return false, "arch height" end
+    if math.abs(last.y-first.y) > rise*0.8 then return false, "end height difference" end
+    if peakX < 0.22 or peakX > 0.78 then return false, "off-centre apex" end
+    local backtrack, leftShoulder, rightShoulder = 0, false, false
+    for i,p in ipairs(points) do
+        local u = (p.x-first.x)*direction/width
+        local h = heights[i]
+        if h < -rise*0.20 then return false, "below baseline" end
+        if u >= 0.10 and u <= 0.42 and h >= rise*0.35 then leftShoulder = true end
+        if u >= 0.58 and u <= 0.90 and h >= rise*0.35 then rightShoulder = true end
+        if i > 1 then
+            local change = h-heights[i-1]
+            if i <= peakIndex then backtrack=backtrack+math.max(0,-change)
+            else backtrack=backtrack+math.max(0,change) end
+        end
+    end
+    if not leftShoulder or not rightShoulder then return false, "missing arc shoulders" end
+    if backtrack > rise*0.45 then return false, "vertical reversal" end
+    return true, "rainbow"
 end
 
 function M.travel3D(points)

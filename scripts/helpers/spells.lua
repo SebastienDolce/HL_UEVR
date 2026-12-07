@@ -843,6 +843,9 @@ local function castSpellByName(pawn, spellName, muteVoice)
 						if lookupName == spellName then
 							M.print("Found spell tool record for " .. lookupName .. " ")
 							local isUnlocked = isSpellAvailable(spellToolRecord) --spellManager:IsUnlocked(spellToolRecord.LookupName)
+                            if spellName == "Spell_Revelio" and status.customSlotGestures then
+                                print("[CustomGestures] Revelio record found; unlocked=" .. tostring(isUnlocked) .. " cooldown=" .. tostring(isOnCooldown(pawn, spellToolRecord)))
+                            end
 							M.print(lookupName .. " is unlocked: " .. (isUnlocked and "true" or "false"))
 							if isUnlocked and not isOnCooldown(pawn, spellToolRecord) then
 								if mute then
@@ -853,6 +856,9 @@ local function castSpellByName(pawn, spellName, muteVoice)
 								end
 								wand:CancelCurrentSpell()
 								local spellTool = wand:ActivateSpellTool(spellToolRecord, true)
+                                if spellName == "Spell_Revelio" and status.customSlotGestures then
+                                    print("[CustomGestures] Revelio tool activated=" .. tostring(spellTool ~= nil))
+                                end
 								if spellTool ~= nil then
 									if not castSpellNoAnim(pawn, spellTool) then
 										wand:CastActiveSpell()
@@ -1021,16 +1027,16 @@ end)
 
 local function sampleCustomCapture(capture)
     local point = customPoint()
-    if point == nil then capture.invalid = true; return end
+    if point == nil then capture.invalid = "missing wand/head pose"; return end
     local prev = capture.points[#capture.points]
     if prev then
         local dx, dy = point.x-prev.x, point.y-prev.y
         local dz = point.depth-prev.depth
         local distance = math.sqrt(dx*dx+dy*dy+dz*dz)
-        if distance > 80 then capture.invalid = true; return end
+        if distance > 80 then capture.invalid = "tracking jump"; return end
         if distance < 0.25 then return end
     end
-    if #capture.points >= 256 then capture.invalid = true; return end
+    if #capture.points >= 256 then capture.invalid = "sample limit"; return end
     capture.points[#capture.points+1] = point
 end
 
@@ -1051,7 +1057,7 @@ local function handleCustomTrigger(held, gamepad)
     local capture = status.customCapture
     if capture and allowed then
         sampleCustomCapture(capture)
-        if now-capture.start > 2.5 then capture.invalid = true end
+        if now-capture.start > 2.5 then capture.invalid = "duration" end
     end
     if not held then
         status.customOwnsTrigger, status.customCapture = nil, nil
@@ -1059,8 +1065,11 @@ local function handleCustomTrigger(held, gamepad)
         if allowed and capture and not capture.invalid and #capture.points > 0 then
             local duration = now-capture.start
             local button = slotGestures.recognize(capture.points, duration)
-            if slotGestures.recognizeRevelio(capture.points, duration) then
-                M.castSpell(pawn, "Spell_Revelio")
+            local rainbow, reason = slotGestures.recognizeRevelio(capture.points, duration)
+            if rainbow then
+                print("[CustomGestures] Revelio rainbow recognized; invoking Spell_Revelio")
+                local ok, err = pcall(M.castSpell, pawn, "Spell_Revelio")
+                if not ok then print("[CustomGestures] Revelio cast error: " .. tostring(err)) end
             elseif button then
                 -- One queued cast at most: avoid an unbounded queue after fast gestures.
                 if not status.customPulse then
@@ -1070,7 +1079,15 @@ local function handleCustomTrigger(held, gamepad)
                 end
             elseif duration < 0.2 and slotGestures.travel3D(capture.points) < 3 then
                 castPewPew(pawn, true)
+            else
+                local a,b = capture.points[1],capture.points[#capture.points]
+                local peak = a.y
+                for _,p in ipairs(capture.points) do peak=math.max(peak,p.y) end
+                print(string.format("[CustomGestures] draw rejected: %s; samples=%d time=%.2f width=%.1f rise=%.1f endDeltaY=%.1f",
+                    reason, #capture.points, duration, math.abs(b.x-a.x), peak-math.max(a.y,b.y), b.y-a.y))
             end
+        elseif capture then
+            print("[CustomGestures] draw cancelled: " .. tostring(capture.invalid or "context/no samples"))
         end
     end
     return true
