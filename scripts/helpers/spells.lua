@@ -16,6 +16,11 @@ widgetModule.enableTextureCache = true
 local M = {}
 
 local status = {}
+-- Configuration outlives per-level gameplay state. M.reset() must not erase it.
+local customSlotGestures = false
+local function customLog(message)
+    uevrUtils.log_info("[CustomGestures] " .. message)
+end
 local noneBone
 
 local currentLogLevel = LogLevel.Error
@@ -843,8 +848,8 @@ local function castSpellByName(pawn, spellName, muteVoice)
 						if lookupName == spellName then
 							M.print("Found spell tool record for " .. lookupName .. " ")
 							local isUnlocked = isSpellAvailable(spellToolRecord) --spellManager:IsUnlocked(spellToolRecord.LookupName)
-                            if spellName == "Spell_Revelio" and status.customSlotGestures then
-                                print("[CustomGestures] Revelio record found; unlocked=" .. tostring(isUnlocked) .. " cooldown=" .. tostring(isOnCooldown(pawn, spellToolRecord)))
+                            if spellName == "Spell_Revelio" and customSlotGestures then
+                                customLog("Revelio record found; unlocked=" .. tostring(isUnlocked) .. " cooldown=" .. tostring(isOnCooldown(pawn, spellToolRecord)))
                             end
 							M.print(lookupName .. " is unlocked: " .. (isUnlocked and "true" or "false"))
 							if isUnlocked and not isOnCooldown(pawn, spellToolRecord) then
@@ -856,8 +861,8 @@ local function castSpellByName(pawn, spellName, muteVoice)
 								end
 								wand:CancelCurrentSpell()
 								local spellTool = wand:ActivateSpellTool(spellToolRecord, true)
-                                if spellName == "Spell_Revelio" and status.customSlotGestures then
-                                    print("[CustomGestures] Revelio tool activated=" .. tostring(spellTool ~= nil))
+                                if spellName == "Spell_Revelio" and customSlotGestures then
+                                    customLog("Revelio tool activated=" .. tostring(spellTool ~= nil))
                                 end
 								if spellTool ~= nil then
 									if not castSpellNoAnim(pawn, spellTool) then
@@ -985,11 +990,16 @@ end
 -- Optional slot gestures own the right trigger only during on-foot wand gameplay.
 -- Keep vanilla input outside this context and reuse the existing wand ribbon below.
 local function customContext(p)
-    return status.customSlotGestures == true and p ~= nil and getWand(p) ~= nil
-        and mounts.isWalking() and not holster.isWandStowed()
-        and not ui.isRemapDisabled() and not status.customOverlayOpen
-        and not uevrUtils.isInCutscene()
-        and os.clock() - (status.customCutsceneEnd or -10) >= 0.6
+    if not customSlotGestures then return false, "mode disabled" end
+    if p == nil then return false, "no pawn" end
+    if getWand(p) == nil then return false, "no wand" end
+    if not mounts.isWalking() then return false, "not on foot" end
+    if holster.isWandStowed() then return false, "wand holstered" end
+    if ui.isRemapDisabled() then return false, "game UI active" end
+    if status.customOverlayOpen then return false, "UEVR overlay active" end
+    if uevrUtils.isInCutscene() then return false, "cutscene" end
+    if os.clock() - (status.customCutsceneEnd or -10) < 0.6 then return false, "cutscene recovery" end
+    return true
 end
 
 local function customPoint()
@@ -1007,7 +1017,8 @@ local function customPoint()
 end
 
 function M.setCustomSlotGestures(enabled)
-    status.customSlotGestures = enabled == true
+    customSlotGestures = enabled == true
+    customLog("mode enabled=" .. tostring(customSlotGestures))
     status.customCapture, status.customPulse = nil, nil
     status.customNextPulse = nil
     status.rightTriggerStart, status.rightTriggerHoldUntil = nil, nil
@@ -1043,8 +1054,12 @@ end
 -- Returns true when the custom path consumed this physical trigger sample.
 local function handleCustomTrigger(held, gamepad)
     local now = os.clock()
-    local allowed = customContext(pawn)
+    local allowed, blockedReason = customContext(pawn)
+    if customSlotGestures and held and not status.customPreviousHeld then
+        customLog("right trigger down; " .. (allowed and "capture started" or ("blocked: " .. blockedReason)))
+    end
     if not allowed then
+        if status.customCapture then customLog("capture interrupted: " .. blockedReason) end
         status.customCapture, status.customPulse, status.customNextPulse = nil, nil, nil
     end
     if held and not status.customPreviousHeld and allowed then
@@ -1067,10 +1082,11 @@ local function handleCustomTrigger(held, gamepad)
             local button = slotGestures.recognize(capture.points, duration)
             local rainbow, reason = slotGestures.recognizeRevelio(capture.points, duration)
             if rainbow then
-                print("[CustomGestures] Revelio rainbow recognized; invoking Spell_Revelio")
+                customLog("Revelio rainbow recognized; invoking Spell_Revelio")
                 local ok, err = pcall(M.castSpell, pawn, "Spell_Revelio")
-                if not ok then print("[CustomGestures] Revelio cast error: " .. tostring(err)) end
+                if not ok then customLog("Revelio cast error: " .. tostring(err)) end
             elseif button then
+                customLog("slot recognized: " .. button)
                 -- One queued cast at most: avoid an unbounded queue after fast gestures.
                 if not status.customPulse then
                     status.customPulse = {button=button}
@@ -1078,16 +1094,17 @@ local function handleCustomTrigger(held, gamepad)
                     status.customNextPulse = {button=button}
                 end
             elseif duration < 0.2 and slotGestures.travel3D(capture.points) < 3 then
+                customLog("stationary tap; Basic Cast")
                 castPewPew(pawn, true)
             else
                 local a,b = capture.points[1],capture.points[#capture.points]
                 local peak = a.y
                 for _,p in ipairs(capture.points) do peak=math.max(peak,p.y) end
-                print(string.format("[CustomGestures] draw rejected: %s; samples=%d time=%.2f width=%.1f rise=%.1f endDeltaY=%.1f",
+                customLog(string.format("draw rejected: %s; samples=%d time=%.2f width=%.1f rise=%.1f endDeltaY=%.1f",
                     reason, #capture.points, duration, math.abs(b.x-a.x), peak-math.max(a.y,b.y), b.y-a.y))
             end
         elseif capture then
-            print("[CustomGestures] draw cancelled: " .. tostring(capture.invalid or "context/no samples"))
+            customLog("draw cancelled: " .. tostring(capture.invalid or "context/no samples"))
         end
     end
     return true
@@ -1643,6 +1660,7 @@ end)
 
 M.reset = function()
 	status = {}
+    if customSlotGestures then customLog("gameplay state reset; custom mode remains enabled") end
 end
 uevr.params.sdk.callbacks.on_script_reset(function()
 	M.reset()
