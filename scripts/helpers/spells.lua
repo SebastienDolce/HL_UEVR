@@ -995,8 +995,9 @@ local function customPoint()
     if norm < 0.1 then return nil end
     local dx, dy = tip.X-head.X, tip.Y-head.Y
     local x, y = (-forward.Y*dx + forward.X*dy)/norm, tip.Z-head.Z
-    if not (math.abs(x) < 1e6 and math.abs(y) < 1e6) then return nil end
-    return {x=x, y=y}
+    local depth = (forward.X*dx + forward.Y*dy)/norm
+    if not (math.abs(x) < 1e6 and math.abs(y) < 1e6 and math.abs(depth) < 1e6) then return nil end
+    return {x=x, y=y, depth=depth}
 end
 
 function M.setCustomSlotGestures(enabled)
@@ -1024,7 +1025,8 @@ local function sampleCustomCapture(capture)
     local prev = capture.points[#capture.points]
     if prev then
         local dx, dy = point.x-prev.x, point.y-prev.y
-        local distance = math.sqrt(dx*dx+dy*dy)
+        local dz = point.depth-prev.depth
+        local distance = math.sqrt(dx*dx+dy*dy+dz*dz)
         if distance > 80 then capture.invalid = true; return end
         if distance < 0.25 then return end
     end
@@ -1049,7 +1051,7 @@ local function handleCustomTrigger(held, gamepad)
     local capture = status.customCapture
     if capture and allowed then
         sampleCustomCapture(capture)
-        if now-capture.start > 1.5 then capture.invalid = true end
+        if now-capture.start > 2.5 then capture.invalid = true end
     end
     if not held then
         status.customOwnsTrigger, status.customCapture = nil, nil
@@ -1057,14 +1059,16 @@ local function handleCustomTrigger(held, gamepad)
         if allowed and capture and not capture.invalid and #capture.points > 0 then
             local duration = now-capture.start
             local button = slotGestures.recognize(capture.points, duration)
-            if button then
+            if slotGestures.recognizeRevelio(capture.points, duration) then
+                M.castSpell(pawn, "Spell_Revelio")
+            elseif button then
                 -- One queued cast at most: avoid an unbounded queue after fast gestures.
                 if not status.customPulse then
                     status.customPulse = {button=button}
                 elseif not status.customNextPulse then
                     status.customNextPulse = {button=button}
                 end
-            elseif duration < 0.2 and slotGestures.travel(capture.points) < 3 then
+            elseif duration < 0.2 and slotGestures.travel3D(capture.points) < 3 then
                 castPewPew(pawn, true)
             end
         end
