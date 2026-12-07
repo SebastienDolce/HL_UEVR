@@ -210,6 +210,12 @@ local configDefinition = {
 					label = "Enable Flick Casting",
 					initialValue = true
 				},
+				{
+					widgetType = "checkbox",
+					id = "custom_slot_gestures",
+					label = "Custom Slot Gestures (Right Trigger + L, Flick Basic Cast)",
+					initialValue = false
+				},
 				{ widgetType = "begin_group", id = "flick_gesture_group", isHidden = true },
 					{ widgetType = "indent", width = 20 }, 
 					expandArray(gestures.getConfigurationWidgets, {
@@ -729,7 +735,7 @@ local function setMicLevelStatus(active, peak)
 end
 
 uevr.sdk.callbacks.on_lua_event(function(eventName, eventData)
-    if eventName == "GestureRecognize" then
+    if eventName == "GestureRecognize" and not configui.getValue("custom_slot_gestures") then
         print("GestureRecognize ", eventName, tostring(eventData))
 		local data = json.load_string(eventData)
 		if data ~= nil and data.confidence ~= nil then
@@ -794,6 +800,11 @@ local function dispatchVoiceSettings()
 end
 
 gestures.registerFlickCallback(function(strength, hand)
+	if configui.getValue("custom_slot_gestures") then
+		local caster = getSpellPawn()
+		if spells.customFlickAllowed(caster) then spells.castPewPew(caster, true) end
+		return
+	end
 	-- the camera snap on cutscene exit reads as a flick
 	--if uevrUtils.isInCutscene() or os.clock() - (status.cutsceneEndTime or 0) < 1.0 then return end
 	--debounce so the spell goes to the intended wand location instead of where the wand is when the gesture is released
@@ -803,6 +814,7 @@ gestures.registerFlickCallback(function(strength, hand)
 end, uevrUtils.getHandedness() == Handed.Right, uevrUtils.getHandedness() == Handed.Left) -- rightHand, leftHand
 
 gestures.registerFlickUpCallback(function(strength, hand)
+	if configui.getValue("custom_slot_gestures") and not spells.customFlickAllowed(getSpellPawn()) then return end
 	--if uevrUtils.isInCutscene() then return end
 	spells.cancelContinuousActiveSpells(pawn)
 end, uevrUtils.getHandedness() == Handed.Right, uevrUtils.getHandedness() == Handed.Left)
@@ -1427,7 +1439,7 @@ on_level_change = function(level, levelName)
 	spells.activateAutoTargetSense(configui.getValue("use_auto_targeting"))
 	fixFlicker()
 
-	uevr.api:dispatch_custom_event(configui.getValue("use_gesture_detection") and "GestureStart" or "GestureStop", "")
+	uevr.api:dispatch_custom_event(configui.getValue("use_gesture_detection") and not configui.getValue("custom_slot_gestures") and "GestureStart" or "GestureStop", "")
 	uevr.api:dispatch_custom_event(configui.getValue("use_voice_detection") and "VoiceStart" or "VoiceStop", "")
 end
 
@@ -1543,8 +1555,13 @@ configui.onCreateOrUpdate("use_voice_detection", function(value)
 	dispatchVoiceSettings()
 end)
 
+configui.onCreateOrUpdate("custom_slot_gestures", function(value)
+	spells.setCustomSlotGestures(value)
+	uevr.api:dispatch_custom_event(not value and configui.getValue("use_gesture_detection") and "GestureStart" or "GestureStop", "")
+end)
+
 configui.onCreateOrUpdate("use_gesture_detection", function(value)
-	uevr.api:dispatch_custom_event(value and "GestureStart" or "GestureStop", "")
+	uevr.api:dispatch_custom_event(value and not configui.getValue("custom_slot_gestures") and "GestureStart" or "GestureStop", "")
 	configui.setHidden("use_gesture_detection_group", not value)
 end)
 

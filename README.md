@@ -99,3 +99,7 @@ Thanks to JoeyHodge for his tireless work fixing UEVR<BR>
 Thanks to Pande4360 and DJ for their work in getting this mod off the ground<BR>
 
 
+
+
+### Experimental fork feature: custom slot gestures
+See [custom slot gesture controls, installation, and testing](docs/custom-slot-gestures.md). This is opt-in and does not replace the VR binaries or rendering configuration.

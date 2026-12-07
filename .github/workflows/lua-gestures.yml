@@ -1,0 +1,23 @@
+name: Lua gesture checks
+on:
+  push:
+    branches: ['feat/**', main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lua:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lua 5.4
+        run: sudo apt-get update && sudo apt-get install -y lua5.4
+      - name: Parse changed runtime scripts
+        run: |
+          luac5.4 -p scripts/main.lua
+          luac5.4 -p scripts/helpers/spells.lua
+          luac5.4 -p scripts/helpers/slot_gestures.lua
+          luac5.4 -p tests/slot_gestures_test.lua
+      - name: Run pure recognition tests
+        run: lua5.4 tests/slot_gestures_test.lua

@@ -8,6 +8,7 @@ local particles = require('libs/particles')
 local boats = require('helpers/boats')
 local holster = require('helpers/holster')
 local remap = require('libs/remap')
+local slotGestures = require('helpers/slot_gestures')
 
 -- Spell icons are re-imported on every hover otherwise (~21 ms each). Module-wide setting.
 widgetModule.enableTextureCache = true
@@ -975,6 +976,130 @@ function M.destroyWandTrail()
 	wandTrailTriggerHeld = false
 end
 
+-- Optional slot gestures own the right trigger only during on-foot wand gameplay.
+-- Keep vanilla input outside this context and reuse the existing wand ribbon below.
+local function customContext(p)
+    return status.customSlotGestures == true and p ~= nil and getWand(p) ~= nil
+        and mounts.isWalking() and not holster.isWandStowed()
+        and not ui.isRemapDisabled() and not status.customOverlayOpen
+        and not uevrUtils.isInCutscene()
+        and os.clock() - (status.customCutsceneEnd or -10) >= 0.6
+end
+
+local function customPoint()
+    local tip = getWandTip()
+    local head = controllers.getControllerLocation(2)
+    local forward = controllers.getControllerDirection(2)
+    if tip == nil or head == nil or forward == nil then return nil end
+    local norm = math.sqrt(forward.X*forward.X + forward.Y*forward.Y)
+    if norm < 0.1 then return nil end
+    local dx, dy = tip.X-head.X, tip.Y-head.Y
+    local x, y = (-forward.Y*dx + forward.X*dy)/norm, tip.Z-head.Z
+    if not (math.abs(x) < 1e6 and math.abs(y) < 1e6) then return nil end
+    return {x=x, y=y}
+end
+
+function M.setCustomSlotGestures(enabled)
+    status.customSlotGestures = enabled == true
+    status.customCapture, status.customPulse = nil, nil
+    status.customNextPulse = nil
+    status.rightTriggerStart, status.rightTriggerHoldUntil = nil, nil
+end
+
+function M.customFlickAllowed(p)
+    return customContext(p) and not status.customOwnsTrigger and not status.customPulse
+        and os.clock() >= (status.customFlickAfter or 0)
+end
+
+uevrUtils.registerUEVRUIChangeCallback(function(open)
+    status.customOverlayOpen = open
+end)
+uevrUtils.registerCutsceneChangeCallback(function(active)
+    if not active then status.customCutsceneEnd = os.clock() end
+end)
+
+local function sampleCustomCapture(capture)
+    local point = customPoint()
+    if point == nil then capture.invalid = true; return end
+    local prev = capture.points[#capture.points]
+    if prev then
+        local dx, dy = point.x-prev.x, point.y-prev.y
+        local distance = math.sqrt(dx*dx+dy*dy)
+        if distance > 80 then capture.invalid = true; return end
+        if distance < 0.25 then return end
+    end
+    if #capture.points >= 256 then capture.invalid = true; return end
+    capture.points[#capture.points+1] = point
+end
+
+-- Returns true when the custom path consumed this physical trigger sample.
+local function handleCustomTrigger(held, gamepad)
+    local now = os.clock()
+    local allowed = customContext(pawn)
+    if not allowed then
+        status.customCapture, status.customPulse, status.customNextPulse = nil, nil, nil
+    end
+    if held and not status.customPreviousHeld and allowed then
+        status.customOwnsTrigger = true
+        status.customCapture = {start=now, points={}}
+    end
+    status.customPreviousHeld = held
+    if not status.customOwnsTrigger then return false end
+    gamepad.bRightTrigger = 0
+    local capture = status.customCapture
+    if capture and allowed then
+        sampleCustomCapture(capture)
+        if now-capture.start > 1.5 then capture.invalid = true end
+    end
+    if not held then
+        status.customOwnsTrigger, status.customCapture = nil, nil
+        status.customFlickAfter = now + 0.2
+        if allowed and capture and not capture.invalid and #capture.points > 0 then
+            local duration = now-capture.start
+            local button = slotGestures.recognize(capture.points, duration)
+            if button then
+                -- One queued cast at most: avoid an unbounded queue after fast gestures.
+                if not status.customPulse then
+                    status.customPulse = {button=button}
+                elseif not status.customNextPulse then
+                    status.customNextPulse = {button=button}
+                end
+            elseif duration < 0.2 and slotGestures.travel(capture.points) < 3 then
+                castPewPew(pawn, true)
+            end
+        end
+    end
+    return true
+end
+
+-- Inject after remapping, using the same trigger + face buttons as stock stick casting.
+-- A held trigger avoids the vanilla tap being interpreted as an extra Basic Cast.
+local slotButtons = {A=XINPUT_GAMEPAD_A, B=XINPUT_GAMEPAD_B, X=XINPUT_GAMEPAD_X, Y=XINPUT_GAMEPAD_Y}
+uevrUtils.registerOnPostInputGetStateCallback(function(retval, user_index, state)
+    if user_index ~= 0 then return end
+    if not customContext(pawn) then
+        status.customPulse, status.customNextPulse = nil, nil
+        return
+    end
+    local pulse = status.customPulse
+    if not pulse then return end
+    local now = os.clock()
+    pulse.start = pulse.start or now
+    local elapsed = now-pulse.start
+    if elapsed >= 0.58 then
+        status.customPulse, status.customNextPulse = status.customNextPulse, nil
+        return
+    end
+    if elapsed < 0.50 then
+        state.Gamepad.bRightTrigger = 255
+        if elapsed >= 0.05 and elapsed < 0.20 then
+            uevrUtils.pressButton(state, slotButtons[pulse.button])
+        end
+    else
+        state.Gamepad.bRightTrigger = 0
+    end
+end, -10)
+
 uevrUtils.registerOnPreInputGetStateCallback(function(retval, user_index, state)
 	if status.isAlohomoraCasting then
 		uevrUtils.pressButton(state, XINPUT_GAMEPAD_X)
@@ -998,13 +1123,16 @@ uevrUtils.registerOnPreInputGetStateCallback(function(retval, user_index, state)
 		end)
 	end
 
+	local held = state.Gamepad.bRightTrigger > 128
+	local customConsumed = handleCustomTrigger(held, state.Gamepad)
 	if ui.isRemapDisabled() == false then
-		local held = state.Gamepad.bRightTrigger > 128
 		-- Hide the trigger from the game for the first 200ms so vanilla never sees a tap. Longer holds pass through
 		-- for slotted spell casting, and are kept held until the game has seen at least 0.5s (vanilla tap cutoff is ~300-400ms).
 		-- When pewPewCastWhileMoving is false, leave the trigger alone so vanilla handles pew pew.
 		-- A trigger taken over by a jump or dodge (post-input callback below) has no pew pew until it is released.
-		if status.rightTriggerYielded then
+		if customConsumed then
+			status.rightTriggerStart, status.rightTriggerHoldUntil = nil, nil
+		elseif status.rightTriggerYielded then
 			status.rightTriggerStart, status.rightTriggerHoldUntil = nil, nil
 		elseif pewPewCastWhileMoving and not status.isDeathlyHallows then
 			local now = os.clock()
